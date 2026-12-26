@@ -1,0 +1,141 @@
+name: iOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulador:
+    name: Compilar y probar en simulador
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Generar proyecto Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Elegir simulador de iPhone disponible
+        id: sim
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, subprocess
+
+          data = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              text=True,
+          ))
+
+          candidates = []
+          for runtime, devices in data["devices"].items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(int(part) for part in runtime.split(".iOS-")[1].split("-")[:2])
+              for device in devices:
+                  if device.get("isAvailable") and device["name"].startswith("iPhone"):
+                      candidates.append((version, device["name"], device["udid"]))
+
+          if not candidates:
+              raise SystemExit("No hay ningún simulador de iPhone disponible")
+
+          candidates.sort()
+          version, name, udid = candidates[-1]
+          print(f"udid={udid}")
+          print(f"name={name}")
+          print(f"version={'.'.join(map(str, version))}")
+          PY
+
+      - name: Compilar y ejecutar UI tests en el simulador
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild test \
+            -project ios/HolaIOS.xcodeproj \
+            -scheme HolaIOS \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath build/DerivedData \
+            -resultBundlePath build/TestResults.xcresult
+
+      - name: Capturar pantalla de la app en el simulador
+        if: always()
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          APP="build/DerivedData/Build/Products/Debug-iphonesimulator/HolaIOS.app"
+          if [ ! -d "$APP" ]; then
+            echo "No se generó la app; se omite la captura."
+            exit 0
+          fi
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.example.holaios
+          sleep 3
+          xcrun simctl io "$UDID" screenshot build/simulador.png
+
+      - name: Publicar captura, resultados y app de simulador
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: simulador-ios
+          path: |
+            build/simulador.png
+            build/TestResults.xcresult
+            build/DerivedData/Build/Products/Debug-iphonesimulator/HolaIOS.app
+          if-no-files-found: warn
+          retention-days: 14
+
+  ipa-sin-firmar:
+    name: Generar IPA sin firmar (AltStore / Sideloadly)
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Instalar XcodeGen
+        run: brew install xcodegen
+
+      - name: Generar proyecto Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Compilar para iPhone sin firmar
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project ios/HolaIOS.xcodeproj \
+            -scheme HolaIOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedDataDevice \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Empaquetar el .ipa
+        run: |
+          APP="build/DerivedDataDevice/Build/Products/Release-iphoneos/HolaIOS.app"
+          rm -rf build/Payload build/HolaIOS-unsigned.ipa
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          (cd build && zip -qry HolaIOS-unsigned.ipa Payload)
+
+      - name: Publicar IPA sin firmar
+        uses: actions/upload-artifact@v7
+        with:
+          name: HolaIOS-unsigned-ipa
+          path: build/HolaIOS-unsigned.ipa
+          retention-days: 14

@@ -1,0 +1,20 @@
+# SwiftPM
+core/.build/
+core/.swiftpm/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+
+# XcodeGen (se generan en cada build)
+ios/*.xcodeproj/
+ios/HolaIOS/Info.plist
+
+# Builds y resultados
+build/
+DerivedData/
+*.xcresult
+*.ipa
+*.p8
+private_keys/
+
+# macOS / editores
+.DS_Store
+.vscode/
