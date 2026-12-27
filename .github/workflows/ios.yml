@@ -56,17 +56,46 @@ jobs:
           print(f"version={'.'.join(map(str, version))}")
           PY
 
+      - name: Arrancar el simulador y esperar a que esté listo
+        run: |
+          UDID="${{ steps.sim.outputs.udid }}"
+          xcrun simctl boot "$UDID" 2>/dev/null || true
+          xcrun simctl bootstatus "$UDID" -b
+          for i in $(seq 1 60); do
+            if xcrun simctl spawn "$UDID" launchctl list 2>/dev/null | grep -qi springboard; then
+              echo "SpringBoard listo (intento $i)"
+              break
+            fi
+            sleep 3
+          done
+          sleep 10
+
       - name: Compilar y ejecutar UI tests en el simulador
         run: |
           set -o pipefail
           mkdir -p build
-          xcodebuild test \
-            -project ios/HolaIOS.xcodeproj \
-            -scheme HolaIOS \
-            -configuration Debug \
-            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -derivedDataPath build/DerivedData \
-            -resultBundlePath build/TestResults.xcresult
+          UDID="${{ steps.sim.outputs.udid }}"
+          run_tests() {
+            xcodebuild test \
+              -project ios/HolaIOS.xcodeproj \
+              -scheme HolaIOS \
+              -configuration Debug \
+              -destination "platform=iOS Simulator,id=$UDID" \
+              -derivedDataPath build/DerivedData \
+              -resultBundlePath build/TestResults.xcresult
+          }
+          # En runners recién creados el primer lanzamiento del simulador a veces agota el tiempo.
+          # Si ocurre, se reinicia el simulador y se reintenta una vez.
+          if ! run_tests; then
+            echo "::warning::Primer intento fallido; reinicio el simulador y reintento."
+            rm -rf build/TestResults.xcresult
+            xcrun simctl shutdown "$UDID" || true
+            sleep 5
+            xcrun simctl boot "$UDID" || true
+            xcrun simctl bootstatus "$UDID" -b
+            sleep 15
+            run_tests
+          fi
 
       - name: Capturar pantalla de la app en el simulador
         if: always()
